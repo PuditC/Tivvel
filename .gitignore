@@ -1,0 +1,33 @@
+.DS_Store
+.claude/
+
+# Swift build output
+app/.build/
+app/build/
+
+# render / debug leftovers
+*.log
+*.bak*
+pet/shots/
+pet/sheet3d.*
+pet/zoom*.png
+
+# archived Node prototype dependencies (restore with npm install in prototype-node/)
+prototype-node/node_modules/
+
+# Private character backup
+/pet/pet.clawd.html
+
+# --- private: never publish (owner notes, agent logs, fan-art era work) ---
+CLAUDE.md
+HANDOFF.md
+.claude/
+docs/briefs/
+docs/design-history/*
+!docs/design-history/round6-original/
+pet/pet.clawd.html
+pet/pet.v*.html
+pet/proto-v5/
+pet/outfits/*.txt
+pet/sheet3d.*
+prototype-node/

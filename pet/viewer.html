@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><title>Tivvel — ลองชุด</title>
+<style>
+body{font:14px -apple-system,sans-serif;margin:24px;background:#f4f4f4;color:#222}
+body.dark{background:#1e1e1e;color:#eee}
+iframe{border:0;width:320px;height:320px;background:transparent;display:block;margin:12px 0}
+button{font:inherit;padding:6px 12px;margin:3px;border-radius:8px;border:1px solid #bbb;cursor:pointer}
+button.on{background:#D97757;color:#fff;border-color:#D97757}
+</style>
+<div id="states"></div><div id="outfits"></div>
+<iframe id="pet" src="pet.html?size=320&outfit=none"></iframe>
+<button id="bg">สลับพื้นสว่าง/มืด</button>
+<script>
+const STATES = [['idle', 'หลับ'], ['thinking', 'กำลังคิด'], ['working', 'กำลังทำงาน'], ['input', 'รอเราตอบ'], ['done', 'เสร็จแล้ว']];
+const OUTFITS = [['none', 'ไม่ใส่ชุด'], ['christmas', 'คริสต์มาส'], ['night', 'ชุดนอน']];
+const pet = () => document.getElementById('pet').contentWindow.pet;
+function row(id, items, attr, onPick) {
+  const el = document.getElementById(id);
+  for (const [k, label] of items) el.insertAdjacentHTML('beforeend', `<button data-${attr}="${k}">${label}</button>`);
+  el.addEventListener('click', e => { const k = e.target.dataset[attr]; if (!k) return;
+    onPick(k); el.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset[attr] === k)); });
+}
+row('states', STATES, 's', s => pet().setState(s));
+row('outfits', OUTFITS, 'o', o => pet().setOutfit(o));
+document.getElementById('bg').onclick = () => document.body.classList.toggle('dark');
+</script>
