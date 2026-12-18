@@ -71,6 +71,10 @@ In **Outfit**, choose **Auto** to follow local time. Tivvel wears its morning ou
 4. If you installed the optional helper, remove its grant with `sudo rm -f /etc/sudoers.d/tivvel`. If you upgraded and also want to retire DeskPet's grant, remove `/etc/sudoers.d/deskpet` the same way.
 5. Move `Tivvel.app` to the Trash. To clear saved preferences, run `defaults delete com.crafnia.tivvel`. You can keep the timestamped settings backups for your records or delete them individually.
 
+## Support
+
+Tivvel is free and open source. If it saves you a few trips back to the terminal, you can support it on [Buy Me a Coffee](https://buymeacoffee.com/crafnia). A star, a bug report or a new outfit helps too.
+
 ## Credits and license
 
 Tivvel is an original character and app by Pudit Chokmeesuk. The app and character are free and MIT licensed. [MIT License](LICENSE)
