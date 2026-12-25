@@ -31,3 +31,8 @@ pet/proto-v5/
 pet/outfits/*.txt
 pet/sheet3d.*
 prototype-node/
+
+# site build output
+site/dist/
+site/.firebase/
+site/dist-files.txt

@@ -6,12 +6,11 @@ import TivvelCore
 
 final class SleepGuard {
     private var assertion: UInt32 = 0; private(set) var preventing = false; private(set) var helperMissing = false; private(set) var stoppedReason: String?
-    private var timer: Timer?; var onChange: (() -> Void)?
+    var onChange: (() -> Void)?
     // disablesleep can fail (e.g. before the sudoers helper is installed); keep retrying while we mean to prevent sleep
     private var lidSleepBlocked = false; private var lastRetry = Date.distantPast
-    init() { release(); installWatchdog(); timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in self?.update() } }
-    deinit { timer?.invalidate() }
-    func update(tracker: SessionTracker? = nil) {
+    init() { release(); installWatchdog() }
+    func update(tracker: SessionTracker?) {
         guard let tracker else { return }; let power = powerReading(); let should = SleepPolicy.shouldPreventSleep(enabled: UserDefaults.standard.object(forKey: "sleepEnabled") as? Bool ?? true, isBusy: tracker.isBusy, lastBusyAt: tracker.lastBusyAt, now: Date(), grace: 60, power: power)
         stoppedReason = power.thermal >= .serious ? "ร้อนเกิน" : (power.onBattery && (power.batteryPercent ?? 100) < 20 ? "แบตต่ำ" : nil)
         if should != preventing { should ? prevent() : release() }

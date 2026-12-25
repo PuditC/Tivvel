@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tivvel</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: transparent; }
+  canvas { display: block; }
+</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js","three/addons/":"./vendor/addons/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { pickOutfit } from './outfits/calendar.js';
+
+const params = new URLSearchParams(location.search);
+const STATES = new Set(['idle', 'thinking', 'working', 'input', 'done']);
+const size = Math.max(16, Number(params.get('size')) || 240);
+const bg = params.get('bg');
+if (bg === 'light' || bg === 'dark') {
+  const c = bg === 'light' ? '#f4f4f4' : '#1e1e1e';
+  document.documentElement.style.background = document.body.style.background = c;
+}
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(size, size);
+// Follow the window: the app resizes its panel to change the pet size, so no reload is needed.
+// The view is square, so the camera aspect stays 1.
+window.addEventListener('resize', () => {
+  const px = Math.max(16, Math.round(Math.min(window.innerWidth, window.innerHeight)) || size);
+  renderer.setSize(px, px);
+});
+renderer.setClearColor(0x000000, 0);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const TARGET = new THREE.Vector3(0, 6.45, 0);
+const THINK_DOTS_Y = 10.15;
+const BANG_Y = 10.9;
+const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 120);
+camera.position.set(-4.4, 11.8, 26.7);
+camera.lookAt(TARGET);
+const CAM_YAW = Math.atan2(camera.position.x, camera.position.z);
+
+scene.add(new THREE.HemisphereLight(0xfffbf6, 0xc8bcb2, 1.20));
+const keyLight = new THREE.DirectionalLight(0xffffff, 1.55);
+keyLight.position.set(-6, 10, 12);
+scene.add(keyLight);
+const rimLight = new THREE.DirectionalLight(0xffffff, 0.9);
+rimLight.position.set(5, 7, -8);
+scene.add(rimLight);
+
+const std = (opts) => new THREE.MeshStandardMaterial(opts);
+const matPhysical = (opts) => new THREE.MeshPhysicalMaterial({ roughness: 0.62, ...opts });
+
+function mesh(parent, geometry, material, x = 0, y = 0, z = 0) {
+  const item = new THREE.Mesh(geometry, material);
+  item.position.set(x, y, z);
+  parent.add(item);
+  return item;
+}
+
+const sphere = new THREE.SphereGeometry(1, 24, 16);
+function oval(parent, material, x, y, z, sx, sy, sz) {
+  const item = mesh(parent, sphere, material, x, y, z);
+  item.scale.set(sx, sy, sz);
+  return item;
+}
+
+function stroke(parent, points, radius, material, closed = false) {
+  const curve = new THREE.CatmullRomCurve3(points, closed);
+  return mesh(parent, new THREE.TubeGeometry(curve, closed ? 64 : 24, radius, 8, closed), material);
+}
+
+const shadow = mesh(scene, new THREE.CircleGeometry(5.2, 48),
+  new THREE.MeshBasicMaterial({ color: 0x192f34, opacity: 0.15, transparent: true, depthWrite: false }));
+shadow.rotation.x = -Math.PI / 2;
+shadow.position.y = 0.02;
+
+const character = new THREE.Group();
+scene.add(character);
+const rig = new THREE.Group();
+character.add(rig);
+
+// The axle runs along X. Distances use the wardrobe's existing rig units.
+const axleY = 3.75;
+const drumRadius = 2.56;
+const flangeRadius = 3.16;
+const reel = std({ color: 0x248982, roughness: 0.55 });
+const mint = std({ color: 0x87d1b8, roughness: 0.52 });
+const petrol = std({ color: 0x28575b, roughness: 0.56 });
+const coral = std({ color: 0xff815f, roughness: 0.44 });
+const ink = matPhysical({ color: 0x192f34, roughness: 0.26, clearcoat: 0.2 });
+const ivory = std({ color: 0xf7e9ce, roughness: 0.45 });
+const vec = (x, y, z) => new THREE.Vector3(x, y, z);
+function mount(parent, x, y, z) {
+  const group = new THREE.Group();
+  group.position.set(x, y, z);
+  parent.add(group);
+  return group;
+}
+
+// A horizontal garment follows the drum, widens over the rims, then turns
+// around each flat end. Below the belly the fabric hangs down to its hem.
+function surfacePoint(angle, y, offset = 0) {
+  const sx = Math.sin(angle), cz = Math.cos(angle);
+  const quadrant = Math.atan2(Math.abs(sx), Math.abs(cz));
+  const corner = Math.PI / 3;
+  const side = Math.max(0, (quadrant - corner) * 3);
+  const x = 3.89 * Math.sin(Math.min(quadrant, corner)) / Math.sin(corner);
+  const windings = THREE.MathUtils.smoothstep(x, 1.83, 2.16);
+  const rim = THREE.MathUtils.smoothstep(x, 2.88, 3.41);
+  const r = drumRadius + 0.21 * windings + (flangeRadius - drumRadius - 0.21) * rim;
+  const dy = Math.max(y - axleY, -0.82 * r);
+  const depth = Math.sqrt(Math.max(0, r * r - dy * dy));
+  return vec(Math.sign(sx) * (x + 0.11 * Math.sin(side)) + offset * sx, y,
+    Math.sign(cz) * depth * Math.cos(side) + offset * cz);
+}
+
+// Fit panel vertices and their normals to the same garment envelope.
+function panel(start, end, bottom, top, offset = 0, columns = 64, rows = 16) {
+  const positions = [];
+  const normals = [];
+  const indices = [];
+  for (let row = 0; row <= rows; row++) {
+    for (let col = 0; col <= columns; col++) {
+      const angle = THREE.MathUtils.lerp(start, end, col / columns);
+      const y = THREE.MathUtils.lerp(bottom(angle), top(angle), row / rows);
+      positions.push(...surfacePoint(angle, y, offset));
+      const around = surfacePoint(angle + 0.001, y, offset).sub(surfacePoint(angle - 0.001, y, offset));
+      const up = surfacePoint(angle, y + 0.002, offset).sub(surfacePoint(angle, y - 0.002, offset));
+      normals.push(...around.cross(up).normalize());
+      if (row < rows && col < columns) {
+        const i = row * (columns + 1) + col;
+        const j = i + columns + 1;
+        indices.push(i, i + 1, j, i + 1, j + 1, j);
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setIndex(indices);
+  return geometry;
+}
+
+const ring = (y, offset, count = 64) => Array.from({ length: count }, (_, i) => {
+  const angle = i * 2 * Math.PI / count;
+  return surfacePoint(angle, typeof y === 'function' ? y(angle) : y, offset);
+});
+const rotor = mount(rig, 0, axleY, 0);
+mesh(rotor, new THREE.CylinderGeometry(drumRadius, drumRadius, 7.12, 80), reel).rotation.z = -Math.PI / 2;
+
+// Each coil tapers into the drum at both ends of its three-turn helix.
+const turns = 3;
+class Winding extends THREE.Curve {
+  getPoint(t, target = new THREE.Vector3()) {
+    const a = t * turns * 2 * Math.PI;
+    const fade = THREE.MathUtils.smoothstep(Math.min(t, 1 - t), 0, 0.075);
+    const r = drumRadius - 0.23 + 0.24 * fade;
+    return target.set(1.91 + 1.58 * t, r * Math.cos(a), r * Math.sin(a));
+  }
+}
+const winding = new THREE.TubeGeometry(new Winding(), 144, 0.208, 12);
+function turned(profile) {
+  return new THREE.LatheGeometry(profile.map(([r, x]) => new THREE.Vector2(r, x)), 72);
+}
+const rimLip = turned([[2.65,-0.14], [2.91,-0.22], [3.03,-0.22], [3.12,-0.16],
+  [3.16,-0.07], [3.16,0.07], [3.12,0.16], [3.03,0.22], [2.93,0.22], [2.73,0.16],
+  [2.65,0.10], [2.65,-0.14]]);
+const hub = turned([[1.12,-0.20], [2.68,-0.20], [2.68,0.02], [2.59,0.07],
+  [2.50,0.14], [1.26,0.14], [1.16,0.10], [1.12,0.02], [1.12,-0.20]]);
+const groove = turned([[2.52,-0.13], [2.80,-0.13], [2.80,0.06], [2.52,0.06], [2.52,-0.13]]);
+for (const sign of [-1, 1]) {
+  const coils = mesh(rotor, winding, reel);
+  if (sign < 0) coils.rotation.y = Math.PI;
+  const end = mount(rotor, sign * 3.66, 0, 0);
+  end.rotation.z = -sign * Math.PI / 2;
+  mesh(end, rimLip, mint);
+  mesh(end, groove, petrol);
+  mesh(end, hub, mint);
+  mesh(end, new THREE.CylinderGeometry(1.13, 1.13, 0.05, 48), petrol, 0, -0.105);
+  // Three inset index marks make the spinning end plate readable side-on.
+  for (let i = 0; i < 3; i++) {
+    const a = i * Math.PI * 2 / 3;
+    oval(end, reel, 2.24 * Math.cos(a), 0.14, 2.24 * Math.sin(a), 0.095, 0.025, 0.095);
+  }
+}
+
+// Pool the cable segments so posing a cord never rebuilds geometry or materials.
+const capsule = new THREE.CapsuleGeometry(1, 2, 4, 12);
+const upAxis = vec(0, 1, 0);
+function flexibleCord(parent, count, radius) {
+  const curve = new THREE.CubicBezierCurve3();
+  const links = new THREE.InstancedMesh(capsule, petrol, count);
+  links.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  parent.add(links);
+  const start = vec(), end = vec(), direction = vec();
+  const link = new THREE.Object3D();
+  function update() {
+    start.copy(curve.v0);
+    for (let i = 0; i < count; i++) {
+      curve.getPoint((i + 1) / count, end);
+      direction.subVectors(end, start);
+      link.scale.set(radius, (direction.length() + 2 * radius) / 4, radius);
+      link.position.addVectors(start, end).multiplyScalar(0.5);
+      link.quaternion.setFromUnitVectors(upAxis, direction.normalize());
+      link.updateMatrix();
+      links.setMatrixAt(i, link.matrix);
+      start.copy(end);
+    }
+    links.instanceMatrix.needsUpdate = true;
+    links.computeBoundingSphere();
+  }
+  return { curve, update };
+}
+const lead = flexibleCord(rig, 20, 0.225);
+lead.curve.v0.set(-3.20, 5.64, -0.24);
+const plug = mount(rig, 0, 0, 0);
+mesh(plug, turned([[0,0], [0.31,0], [0.39,0.08], [0.42,0.15], [0.42,0.66],
+  [0.38,0.74], [0.28,0.78], [0,0.78]]), coral);
+mesh(plug, turned([[0,0.75], [0.23,0.75], [0.23,0.98], [0.19,1.02], [0,1.02]]), ivory);
+const tangent = vec();
+
+const anchors = {
+  torso: mount(rig, 0, 0, 0),
+  head: mount(rig, 0, axleY + drumRadius, 0),
+  face: mount(rig, 0, 4.19, 2.56),
+  neck: mount(rig, 0, 2.59, 2.29),
+  back: mount(rig, 0, axleY, -drumRadius),
+  feet: []
+};
+const arms = [-1, 1].map(sign => {
+  const side = sign < 0 ? 'left' : 'right';
+  const root = mount(rig, sign * 3.51, 3.19, 1.44);
+  const wrist = mount(root, 0, 0, 0);
+  oval(wrist, mint, 0, 0, 0, 0.47, 0.57, 0.42);
+  anchors[side + 'ArmRoot'] = root;
+  anchors[side + 'Hand'] = mount(wrist, 0, 0, 0.33);
+  return { sign, root, wrist, cord: flexibleCord(root, 9, 0.18) };
+});
+function poseArm(arm, x, y, z, roll = 0) {
+  const { wrist, root, sign, cord } = arm;
+  wrist.position.set(x, y, z).sub(root.position);
+  wrist.rotation.z = roll;
+  cord.curve.v1.set(sign * 0.94, -0.34, 0.10);
+  cord.curve.v2.copy(wrist.position);
+  cord.curve.v2.x += sign * 0.26;
+  cord.curve.v2.y += y > root.position.y ? -0.77 : 0.42;
+  cord.curve.v3.copy(wrist.position);
+}
+
+const shoes = [-1, 1].map(sign => {
+  const shoe = mount(rig, sign * 1.97, 0.53, 0.34);
+  oval(shoe, petrol, 0, 0.60, -0.10, 0.38, 0.73, 0.39);
+  oval(shoe, petrol, 0, 0, 0.17, 0.77, 0.53, 0.74);
+  const heel = mount(shoe, 0, 0, -0.23), toe = mount(shoe, 0, 0, 0.57);
+  anchors.feet.push(...(sign < 0 ? [heel, toe] : [toe, heel]));
+  return shoe;
+});
+
+// The face stays on the smooth center while the windings and hubs turn beneath it.
+const eyes = [-1, 1].map(sign => {
+  const socket = mount(rig, sign * 0.94, 4.19, 2.54);
+  const open = mount(socket, 0, 0, 0);
+  oval(open, ink, 0, 0, 0, 0.34, 0.56, 0.19);
+  oval(open, ivory, -0.085, 0.20, 0.165, 0.069, 0.080, 0.032);
+  const lid = stroke(socket, [vec(-0.33,-0.05,0.13), vec(0,0.19,0.15), vec(0.33,-0.05,0.13)], 0.083, ink);
+  oval(rig, mint, sign * 1.44, 3.80, 2.55, 0.19, 0.075, 0.05).rotation.z = sign * 0.15;
+  return { open, lid };
+});
+const mouth = mount(rig, 0, 3.47, 2.55);
+const smile = mount(mouth, 0, 0, 0);
+const smilePoints = [vec(-0.32, 0.085, 0.06), vec(-0.20, -0.055, 0.08),
+  vec(0, -0.118, 0.09), vec(0.20, -0.055, 0.08), vec(0.32, 0.085, 0.06)];
+stroke(smile, smilePoints, 0.078, ink);
+for (const end of [smilePoints[0], smilePoints.at(-1)]) oval(smile, ink, ...end, 0.078, 0.078, 0.078);
+const askingMouth = oval(mouth, ink, 0, 0, 0.07, 0.23, 0.28, 0.10);
+
+const DIMS = {
+  body: { w: 9, h: 5.4, d: 5.72, r: 1.05 },
+  leftArm: { w: 3.6, h: 3.2, d: 1.5 },
+  rightArm: { w: 3.6, h: 3.2, d: 1.5 },
+  leg: { w: 2.06, h: 1.28, d: 1.92 },
+  foot: { w: 2.06, h: 1.28, d: 1.92, x: 0, y: 0, z: 0 }
+};
+
+
+const thinkProps = new THREE.Group();
+scene.add(thinkProps);
+const dots = [];
+const dotGeo = new THREE.SphereGeometry(0.42, 16, 12);
+for (let i = 0; i < 3; i++) {
+  const dm = std({ color: 0x4578f5, emissive: 0x2048b5, emissiveIntensity: 0.35, roughness: 0.26 });
+  const mesh = new THREE.Mesh(dotGeo, dm);
+  mesh.position.set((i - 1) * 1.45, THINK_DOTS_Y, 0.6);
+  thinkProps.add(mesh);
+  dots.push({ mesh, mat: dm, i });
+}
+
+
+// Keep the alert facing the camera and draw it over outfit geometry.
+const inputProps = new THREE.Group();
+scene.add(inputProps);
+const bangGroup = new THREE.Group();
+inputProps.add(bangGroup);
+const bubbleShape = new THREE.Shape();
+bubbleShape.moveTo(-0.72, -1.09);
+bubbleShape.quadraticCurveTo(-1.88, -1.03, -1.88, 0);
+bubbleShape.quadraticCurveTo(-1.88, 1.25, 0, 1.25);
+bubbleShape.quadraticCurveTo(1.88, 1.25, 1.88, 0);
+bubbleShape.quadraticCurveTo(1.88, -1.23, -0.14, -1.12);
+bubbleShape.lineTo(-0.94, -1.61);
+bubbleShape.quadraticCurveTo(-1.08, -1.68, -1.04, -1.53);
+bubbleShape.lineTo(-0.72, -1.09);
+const bubbleRed = new THREE.MeshBasicMaterial({ color: 0xe8473c, transparent: true, depthTest: false, depthWrite: false });
+const bangWhite = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, depthTest: false, depthWrite: false });
+mesh(bangGroup, new THREE.ShapeGeometry(bubbleShape, 16), bubbleRed).renderOrder = 10;
+mesh(bangGroup, new RoundedBoxGeometry(0.52, 1.04, 0.18, 4, 0.09),
+  bangWhite, 0, 0.35, 0.09).renderOrder = 11;
+oval(bangGroup, bangWhite, 0, -0.49, 0.10, 0.26, 0.25, 0.10).renderOrder = 11;
+
+const floorRingGeometry = new THREE.RingGeometry(4.25, 5.85, 64, 8);
+const ringPositions = floorRingGeometry.getAttribute('position');
+const ringColors = [];
+for (let i = 0; i < ringPositions.count; i++) {
+  const radius = Math.hypot(ringPositions.getX(i), ringPositions.getY(i));
+  const phase = THREE.MathUtils.clamp((radius - 4.25) / 1.6, 0, 1);
+  ringColors.push(1, 1, 1, Math.sin(phase * Math.PI) ** 2);
+}
+floorRingGeometry.setAttribute('color', new THREE.Float32BufferAttribute(ringColors, 4));
+const floorRingMat = new THREE.MeshBasicMaterial({
+  color: 0xe8473c, transparent: true, depthWrite: false, vertexColors: true
+});
+const floorRing = mesh(inputProps, floorRingGeometry, floorRingMat, 0, 0.04);
+floorRing.rotation.x = -Math.PI / 2;
+floorRing.scale.y = 0.74;
+
+
+let currentState;
+let stateStart;
+const stateProps = { thinking: thinkProps, input: inputProps };
+const initialState = params.get('state');
+const previewPose = ['sleep', 'error'].includes(initialState) ? initialState : null;
+window.setState = (name) => {
+  if (!STATES.has(name) || name === currentState) return;
+  currentState = name;
+  stateStart = performance.now();
+  for (const [state, props] of Object.entries(stateProps)) props.visible = name === state;
+};
+window.setState(STATES.has(initialState) ? initialState : 'idle');
+
+const outfitAnchors = Object.values(anchors).flat();
+const outfitContext = {
+  THREE, RoundedBoxGeometry, anchors, dims: DIMS, mesh, oval, panel, ring, stroke, surfacePoint, matPhysical
+};
+let outfit;
+let outfitRequest = 0;
+let autoTimer;
+
+function addedOutfitObjects(before) {
+  return outfitAnchors.flatMap(anchor => anchor.children.filter(child => !before.has(child)));
+}
+
+function removeOutfit(objects, dispose) {
+  const geometries = new Set();
+  const materials = new Set();
+  for (const root of objects) {
+    root.traverse(object => {
+      if (object.isInstancedMesh) object.dispose();
+      if (object.geometry && object.geometry !== sphere) geometries.add(object.geometry);
+      if (object.material) {
+        for (const material of [object.material].flat()) materials.add(material);
+      }
+    });
+    root.removeFromParent();
+  }
+  for (const geometry of geometries) geometry.dispose();
+  for (const material of materials) material.dispose();
+  try {
+    dispose?.();
+  } catch (error) {
+    console.warn('outfit disposal failed', error);
+  }
+}
+
+function clearOutfit() {
+  const previous = outfit;
+  outfit = undefined;
+  document.body.dataset.outfit = 'none';
+  if (previous) removeOutfit(previous.objects, () => previous.api.dispose?.());
+}
+
+async function loadOutfit(id) {
+  const request = ++outfitRequest;
+  document.body.dataset.outfitRequested = id || 'none';
+  clearOutfit();
+  if (!id || id === 'none') return;
+
+  let before;
+  let api;
+  try {
+    if (!/^[a-z0-9_-]+$/i.test(id)) throw new Error('Invalid outfit id');
+    const { default: module } = await import('./outfits/' + id + '.js');
+    if (request !== outfitRequest) return;
+    if (module?.id !== id || typeof module.build !== 'function') {
+      throw new TypeError('Expected an outfit with a matching id and build(ctx)');
+    }
+    before = new Set(outfitAnchors.flatMap(anchor => anchor.children));
+    api = module.build(outfitContext);
+    if (!api || typeof api !== 'object' || typeof api.then === 'function' ||
+        ['update', 'dispose'].some(key => api[key] !== undefined && typeof api[key] !== 'function')) {
+      throw new TypeError('Expected a synchronous outfit API with optional update and dispose methods');
+    }
+    outfit = { id, api, objects: addedOutfitObjects(before) };
+    document.body.dataset.outfit = id;
+  } catch (error) {
+    if (request !== outfitRequest) return;
+    if (before) removeOutfit(addedOutfitObjects(before), () => api?.dispose?.());
+    console.warn('outfit load failed', id, error);
+  }
+}
+
+function setOutfit(id) {
+  clearInterval(autoTimer);
+  if (id !== 'auto') return loadOutfit(id);
+  const fixedNow = params.get('now');
+  let selected = pickOutfit(fixedNow ? new Date(fixedNow) : new Date());
+  if (!fixedNow) {
+    autoTimer = setInterval(() => {
+      const next = pickOutfit(new Date());
+      if (next !== selected) {
+        selected = next;
+        void loadOutfit(next);
+      }
+    }, 60000);
+  }
+  return loadOutfit(selected);
+}
+void setOutfit(params.get('outfit') ?? 'auto');
+
+// Click-through support: the app asks whether a point (CSS px from the top-left) is on something drawn,
+// and lets clicks on empty, transparent parts of the window fall through to the apps behind it.
+const hitRay = new THREE.Raycaster();
+hitRay.params.Line.threshold = 0.05;
+hitRay.params.Points.threshold = 0.1;
+const hitNdc = new THREE.Vector2();
+const noHit = new Set([shadow, floorRing]);   // soft floor effects are not "the pet"
+function shown(o) { for (; o; o = o.parent) if (!o.visible) return false; return true; }
+function hitTest(x, y, pad = 4) {
+  const el = renderer.domElement;
+  const w = el.clientWidth || size, h = el.clientHeight || size;
+  scene.updateMatrixWorld();
+  camera.updateMatrixWorld();
+  for (const [dx, dy] of [[0, 0], [pad, 0], [-pad, 0], [0, pad], [0, -pad]]) {
+    hitNdc.set(((x + dx) / w) * 2 - 1, -((y + dy) / h) * 2 + 1);
+    hitRay.setFromCamera(hitNdc, camera);
+    if (hitRay.intersectObjects(scene.children, true).some((i) => !noHit.has(i.object) && shown(i.object))) return true;
+  }
+  return false;
+}
+
+window.pet = {
+  THREE, RoundedBoxGeometry, anchors, dims: DIMS, setState: window.setState, setOutfit, hitTest,
+  get state() { return currentState; },
+  get outfit() { return outfit?.id ?? 'none'; }
+};
+
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+function animate(now) {
+  requestAnimationFrame(animate);
+  const elapsed = Math.max(0, (now - stateStart) * 0.001);
+  const t = reducedMotion.matches ? 0 : elapsed;
+  const pose = currentState === 'idle' && previewPose ? previewPose : currentState;
+  const breath = Math.sin(t * 1.9);
+  const blink = t % 4.3 > 4.17;
+  let lift = 0, stride = 0;
+  character.rotation.y = 0;
+  rig.rotation.set(0, 0, 0);
+  rig.scale.set(1, 1, 1);
+  rotor.rotation.x = 0;
+
+  for (const arm of arms) poseArm(arm, arm.sign * 4.24, 2.03, 2.10);
+  const { v1, v2, v3 } = lead.curve;
+  v1.set(-4.36, 8.29 + 0.09 * breath, -0.05);
+  v2.set(-3.78, 8.75 + 0.09 * breath, 0.36);
+  v3.set(-3.05, 8.12 + 0.08 * breath, 0.66);
+
+  const cheekArm = anchors.leftHand.children.length ? arms[1] : arms[0];
+  const shut = pose === 'done' || pose === 'sleep' || (blink && pose !== 'input');
+  eyes.forEach(({ open, lid }, i) => {
+    open.visible = !shut;
+    lid.visible = shut;
+    lid.rotation.z = pose === 'sleep' || pose === 'error' ? Math.PI : 0;
+    open.scale.setScalar(pose === 'input' ? 1.23 : 1);
+    if (pose === 'thinking' && arms[i] === cheekArm) open.scale.y = 0.58;
+    if (pose === 'error') open.scale.y = i === 0 ? 0.18 : 0.50;
+  });
+  askingMouth.visible = pose === 'input';
+  smile.visible = !askingMouth.visible;
+  smile.rotation.z = pose === 'error' ? Math.PI - 0.23 : 0;
+  smile.scale.y = pose === 'sleep' || pose === 'thinking' ? 0.48 : 1;
+
+  if (pose === 'idle') {
+    rig.scale.y = 1 + breath * 0.013;
+    lift = (1 - Math.cos(t * 1.9)) * 0.038;
+  } else if (pose === 'thinking') {
+    rig.rotation.set(0, 0.18, cheekArm.sign * (0.12 - 0.012 * breath));
+    poseArm(cheekArm, cheekArm.sign * 1.88, 3.79, 2.85, cheekArm.sign * 0.28);
+    v1.set(-3.95, 7.95, -0.15);
+    v2.set(-3.72, 8.42, 0.45);
+    v3.set(-3.03, 7.65, 0.68);
+    for (const d of dots) {
+      const pulse = Math.max(0, Math.sin(t * 5.2 - d.i * 1.3));
+      d.mesh.position.y = THINK_DOTS_Y + pulse * 0.52;
+      d.mesh.scale.setScalar(0.74 + pulse * 0.45);
+      d.mat.emissiveIntensity = 0.25 + pulse * 0.65;
+    }
+  } else if (pose === 'working') {
+    const feed = Math.sin(t * 5.2);
+    stride = Math.cos(t * 5.2);
+    rotor.rotation.x = -t * 3.4;
+    rig.rotation.set(0.06, -0.43, -0.06 + stride * 0.025);
+    v1.set(-5.84, 5.48, 0.63);
+    v2.set(-5.65, 2.38 + stride * 0.30, 3.13);
+    v3.set(-3.40 + feed * 0.50, 2.69 + stride * 0.30, 3.24);
+    poseArm(arms[0], v3.x + 0.14, v3.y - 0.26, v3.z - 0.17, -0.38);
+    poseArm(arms[1], 3.30 - feed * 0.56, 2.13 + stride * 0.21, 2.78, 0.24);
+  } else if (pose === 'input') {
+    const wave = Math.sin(t * 6.2);
+    character.rotation.y = CAM_YAW;
+    v1.set(-4.24, 7.33, 0.08);
+    v2.set(-4.37 + wave * 0.33, 8.42, 0.24);
+    v3.set(-3.72 + wave * 0.58, 9.17 + 0.10 * breath, 0.49);
+    for (const arm of arms) {
+      poseArm(arm, arm.sign * (4.87 + 0.12 * wave), 5.26 + arm.sign * wave * 0.21,
+        1.99, -arm.sign * (0.14 + wave * 0.15));
+    }
+    const pulse = 0.5 + 0.5 * Math.sin(t * 7);
+    bangGroup.position.set(-0.16, BANG_Y + pulse * 0.30, 1.35);
+    bangGroup.quaternion.copy(camera.quaternion);
+    bangGroup.rotateZ(wave * 0.045);
+    bangGroup.scale.setScalar(1.05 + pulse * 0.12);
+    floorRing.scale.set(0.97 + pulse * 0.08, 0.72 + pulse * 0.055, 1);
+    floorRingMat.opacity = 0.29 + pulse * 0.36;
+  } else if (pose === 'done') {
+    const hop = Math.sin(Math.PI * Math.min(t / 0.64, 1));
+    const wave = Math.sin(t * 9) * Math.max(0, 1 - t / 1.65);
+    rig.rotation.z = 0.12 + 0.05 * hop;
+    lift = 0.71 * hop;
+    poseArm(arms[1], 4.71 + 0.29 * wave, 5.06 + 0.16 * wave, 1.93, -0.25 - wave * 0.32);
+  } else if (pose === 'sleep' || pose === 'error') {
+    rig.rotation.set(0.03, -0.30, 0.25);
+    v1.set(-4.44, 5.15, -0.18);
+    v2.set(-4.52, 3.50, 0.62);
+    v3.set(-4.12, 3.07, 1.37);
+  }
+
+  for (const arm of arms) arm.cord.update();
+  lead.update();
+  plug.position.copy(v3);
+  plug.quaternion.setFromUnitVectors(upAxis, tangent.subVectors(v3, v2).normalize());
+  character.position.y = lift + 1.97 * Math.abs(Math.sin(rig.rotation.z));
+  for (const [i, shoe] of shoes.entries()) {
+    const step = (i ? 1 : -1) * stride;
+    shoe.position.y = 0.53 + 0.32 * Math.max(0, step);
+    shoe.rotation.x = step * 0.15;
+  }
+  shadow.scale.set(0.92 - lift * 0.12, 0.52 - lift * 0.07, 1);
+  try {
+    outfit?.api.update?.(elapsed, currentState);
+  } catch (error) {
+    console.warn('outfit update failed', outfit?.id, error);
+    clearOutfit();
+  }
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(animate);
+
+</script>
+</body>
+</html>

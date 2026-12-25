@@ -1,0 +1,18 @@
+{
+  "hosting": {
+    "public": "dist",
+    "cleanUrls": true,
+    "headers": [
+      {
+        "source": "/pet/vendor/LICENSE",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "text/plain; charset=utf-8"
+          }
+        ]
+      }
+    ],
+    "site": "tivvel"
+  }
+}
