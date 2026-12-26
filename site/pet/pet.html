@@ -33,6 +33,7 @@ renderer.setSize(size, size);
 window.addEventListener('resize', () => {
   const px = Math.max(16, Math.round(Math.min(window.innerWidth, window.innerHeight)) || size);
   renderer.setSize(px, px);
+  requestRender();
 });
 renderer.setClearColor(0x000000, 0);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -342,6 +343,24 @@ floorRing.rotation.x = -Math.PI / 2;
 floorRing.scale.y = 0.74;
 
 
+let frameId = null;
+let nextFrame = 0;
+let paused = false;
+function requestRender() {
+  nextFrame = 0;
+  if (!paused && frameId === null) frameId = requestAnimationFrame(animate);
+}
+function setPaused(value) {
+  if (paused === value) return;
+  paused = value;
+  if (!paused) return requestRender();
+  if (frameId !== null) cancelAnimationFrame(frameId);
+  frameId = null;
+}
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+reducedMotion.addEventListener('change', requestRender);
+renderer.domElement.addEventListener('webglcontextrestored', requestRender);
+
 let currentState;
 let stateStart;
 const stateProps = { thinking: thinkProps, input: inputProps };
@@ -352,6 +371,7 @@ window.setState = (name) => {
   currentState = name;
   stateStart = performance.now();
   for (const [state, props] of Object.entries(stateProps)) props.visible = name === state;
+  requestRender();
 };
 window.setState(STATES.has(initialState) ? initialState : 'idle');
 
@@ -394,6 +414,7 @@ function clearOutfit() {
   outfit = undefined;
   document.body.dataset.outfit = 'none';
   if (previous) removeOutfit(previous.objects, () => previous.api.dispose?.());
+  requestRender();
 }
 
 async function loadOutfit(id) {
@@ -419,6 +440,7 @@ async function loadOutfit(id) {
     }
     outfit = { id, api, objects: addedOutfitObjects(before) };
     document.body.dataset.outfit = id;
+    requestRender();
   } catch (error) {
     if (request !== outfitRequest) return;
     if (before) removeOutfit(addedOutfitObjects(before), () => api?.dispose?.());
@@ -466,17 +488,22 @@ function hitTest(x, y, pad = 4) {
 }
 
 window.pet = {
-  THREE, RoundedBoxGeometry, anchors, dims: DIMS, setState: window.setState, setOutfit, hitTest,
+  THREE, RoundedBoxGeometry, anchors, dims: DIMS, setState: window.setState, setOutfit, hitTest, setPaused,
   get state() { return currentState; },
   get outfit() { return outfit?.id ?? 'none'; }
 };
 
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 function animate(now) {
-  requestAnimationFrame(animate);
+  const pose = currentState === 'idle' && previewPose ? previewPose : currentState;
+  // Outfits receive real elapsed time even when the base pose is still.
+  const moving = outfit?.api.update || (!reducedMotion.matches && pose !== 'sleep');
+  frameId = moving ? requestAnimationFrame(animate) : null;
+  if (now + 1 < nextFrame) return;
+  // Keep the deadline aligned across refresh rates without catching up after a stall.
+  const interval = 1000 / (pose === 'idle' && !outfit?.api.update ? 20 : 30);
+  nextFrame = (nextFrame && now - nextFrame < interval ? nextFrame : now) + interval;
   const elapsed = Math.max(0, (now - stateStart) * 0.001);
   const t = reducedMotion.matches ? 0 : elapsed;
-  const pose = currentState === 'idle' && previewPose ? previewPose : currentState;
   const breath = Math.sin(t * 1.9);
   const blink = t % 4.3 > 4.17;
   let lift = 0, stride = 0;
@@ -580,7 +607,6 @@ function animate(now) {
   }
   renderer.render(scene, camera);
 }
-requestAnimationFrame(animate);
 
 </script>
 </body>
